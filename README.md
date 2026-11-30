@@ -17,6 +17,9 @@ It is built for one job: servicing an **AIX alternate rootvg** (`/alt_inst`) bet
       ifix_package: /mnt/fixes/libxml2_fix9/IJ55266sAa.250716.epkg.Z
 ```
 
+For the background, the design decisions and test results, see
+[docs/servicing-alt-rootvg.md](docs/servicing-alt-rootvg.md).
+
 ## How it works
 
 `chroot_exec` is an action plugin. For each task it:
