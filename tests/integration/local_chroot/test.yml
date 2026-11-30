@@ -1,0 +1,107 @@
+---
+- name: chroot_exec integration test
+  hosts: all
+  gather_facts: false
+  vars:
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"  # live-system tasks; same host in this test
+  tasks:
+    - name: The live system has no marker
+      ansible.builtin.stat:
+        path: /etc/marker
+      register: live_marker
+
+    - name: command sees the chroot
+      local.aix_chroot.chroot_exec:
+        chroot_dir: "{{ alt_root }}"
+        module: ansible.builtin.command
+        args:
+          cmd: cat /etc/marker
+      register: cmd_out
+
+    - name: shell gets INUCLIENTS and the task environment
+      local.aix_chroot.chroot_exec:
+        chroot_dir: "{{ alt_root }}"
+        module: ansible.builtin.shell
+        args:
+          cmd: echo "$INUCLIENTS $EXTRA"
+      environment:
+        EXTRA: from-task
+      register: shell_out
+
+    - name: inuclients false leaves it unset
+      local.aix_chroot.chroot_exec:
+        chroot_dir: "{{ alt_root }}"
+        module: ansible.builtin.shell
+        args:
+          cmd: echo "[${INUCLIENTS:-unset}]"
+        inuclients: false
+      register: no_inu
+
+    - name: file module creates a file inside the chroot
+      local.aix_chroot.chroot_exec:
+        chroot_dir: "{{ alt_root }}"
+        module: ansible.builtin.file
+        args:
+          path: /etc/created_by_ansible
+          state: touch
+      register: created
+
+    - name: check mode reaches the wrapped module
+      local.aix_chroot.chroot_exec:
+        chroot_dir: "{{ alt_root }}"
+        module: ansible.builtin.file
+        args:
+          path: /etc/not_created
+          state: touch
+      check_mode: true
+      register: checked
+
+    - name: copy is refused
+      local.aix_chroot.chroot_exec:
+        chroot_dir: "{{ alt_root }}"
+        module: ansible.builtin.copy
+        args:
+          content: x
+          dest: /tmp/x
+      register: refused_copy
+      ignore_errors: true
+
+    - name: flrtvc extend_fs true is refused
+      local.aix_chroot.chroot_exec:
+        chroot_dir: "{{ alt_root }}"
+        module: ibm.power_aix.flrtvc
+        args:
+          extend_fs: true
+      register: refused_flrtvc
+      ignore_errors: true
+
+    - name: missing chroot gives a clear error
+      local.aix_chroot.chroot_exec:
+        chroot_dir: "{{ alt_root }}-missing"
+        module: ansible.builtin.command
+        args:
+          cmd: "true"
+      register: missing
+      ignore_errors: true
+
+    - name: Files on the host side of the chroot
+      ansible.builtin.stat:
+        path: "{{ alt_root }}/etc/{{ item }}"
+      loop: [created_by_ansible, not_created]
+      register: host_files
+
+    - name: Check the results
+      ansible.builtin.assert:
+        that:
+          - not live_marker.stat.exists
+          - cmd_out.stdout == 'alternate rootvg'
+          - cmd_out.chroot_dir == alt_root
+          - shell_out.stdout == '1 from-task'
+          - no_inu.stdout == '[unset]'
+          - created is changed
+          - checked is changed
+          - host_files.results[0].stat.exists
+          - not host_files.results[1].stat.exists
+          - refused_copy is failed and 'uploads files' in refused_copy.msg
+          - refused_flrtvc is failed and 'extend_fs' in refused_flrtvc.msg
+          - missing is failed and 'Is the alternate rootvg mounted' in missing.msg

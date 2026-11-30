@@ -1,0 +1,113 @@
+# local.aix_chroot
+
+Run any Ansible module inside a `chroot` on a remote AIX host, from a normal Linux controller,
+without changing the module.
+
+It is built for one job: servicing an **AIX alternate rootvg** (`/alt_inst`) between
+`alt_disk_copy` phase 2 and phase 3. You can then use `ibm.power_aix.emgr`, `ibm.power_aix.flrtvc`,
+`dnf` and other modules on the alternate disk instead of the running system.
+
+```yaml
+- name: Install an ifix on the alternate rootvg
+  local.aix_chroot.chroot_exec:
+    chroot_dir: /alt_inst
+    module: ibm.power_aix.emgr
+    args:
+      action: install
+      ifix_package: /mnt/fixes/libxml2_fix9/IJ55266sAa.250716.epkg.Z
+```
+
+## How it works
+
+`chroot_exec` is an action plugin. For each task it:
+
+1. Checks on the managed host that `chroot_dir`, the Python inside it and `chroot` exist.
+2. Installs a small wrapper script under `$HOME/.ansible/aix_chroot/` of the connecting (or
+   become) user, mode `0700`:
+   ```sh
+   #!/bin/sh
+   INUCLIENTS=1; export INUCLIENTS
+   exec /usr/sbin/chroot /alt_inst /opt/freeware/bin/python3 "$@"
+   ```
+3. Runs the requested module with that wrapper as its Python interpreter, with pipelining
+   switched on for this one call. Pipelining sends the module on stdin, so nothing is written
+   outside the chroot. Every command the module runs and every file it reads or writes is
+   inside `chroot_dir`.
+
+No `ibm.power_aix` module is modified, so upgrading that collection needs no changes here.
+
+## Requirements
+
+- ansible-core 2.15 or later on the controller.
+- A connection that supports pipelining (`ssh`, `local`).
+- With `become` through `sudo`, `requiretty` must be off.
+- Python inside the chroot at `/opt/freeware/bin/python3` (or set `python`). An alternate rootvg
+  is a clone of rootvg, so it already has Python.
+- Modules used inside the chroot must be installed on the controller as usual, for example
+  `ansible-galaxy collection install ibm.power_aix`.
+
+## Options
+
+| Option | Default | Description |
+| --- | --- | --- |
+| `chroot_dir` | required | Absolute path of the chroot, for example `/alt_inst`. |
+| `module` | required | Module to run, for example `ibm.power_aix.emgr`. |
+| `args` | `{}` | Options for that module. Paths are as seen inside the chroot. |
+| `python` | `/opt/freeware/bin/python3` | Python inside the chroot. |
+| `chroot_bin` | `/usr/sbin/chroot` | `chroot` command on the managed host. |
+| `inuclients` | `true` | Set `INUCLIENTS=1`, so `emgr` and `installp` treat the target as an alternate root (they skip `bosboot`). |
+
+Use the task `environment:` keyword for other environment variables. Check mode is passed
+to the wrapped module. Full documentation: `ansible-doc local.aix_chroot.chroot_exec`.
+
+## Safety rules built in
+
+| Refused or enforced | Why |
+| --- | --- |
+| `copy`, `template`, `script`, `unarchive`, `assemble`, `fetch` | They upload files from the controller outside of the module, so the chroot cannot see them. Put files under `/alt_inst/...` with a normal task first. |
+| Controller-side actions (`set_fact`, `debug`, `add_host`, ...) and `raw`, `reboot`, `service`, `package`, `gather_facts` | They do not run a module on the target, or act on the live system. Use `setup` and `dnf` directly. |
+| `ibm.power_aix.alt_disk`, `bosboot`, `bootlist`, `reboot`, `lku` | They act on the live system or the disk itself. `alt_disk_copy` phase 3 builds the boot image and sets the bootlist. |
+| `ibm.power_aix.flrtvc` with `extend_fs: true` | Inside the chroot, `/etc/filesystems` names the live logical volumes (`hd3`, `hd9var`), so `chfs` could grow the **live** file systems. `extend_fs` is forced to `false`. |
+
+## Alternate rootvg workflow
+
+[`playbooks/alt_disk_update.yml`](playbooks/alt_disk_update.yml) runs the whole flow:
+
+1. Phase 1: `ibm.power_aix.alt_disk` clones rootvg and mounts `/alt_inst`.
+2. `chroot_exec` lists and removes blocking ifixes.
+3. Phase 2: `alt_disk_copy -P 2` applies installp updates. This uses `command` until
+   [IBM/ansible-power-aix#798](https://github.com/IBM/ansible-power-aix/issues/798) is fixed;
+   `ibm.power_aix.alt_disk` currently rejects phase 2 for `action: install`.
+4. `chroot_exec` installs ifixes, runs a flrtvc report and `dnf update`.
+5. Phase 3: `ibm.power_aix.alt_disk` builds the boot image (with the new ifixes), unmounts and
+   sets the bootlist.
+
+Do all chroot work before phase 3: with `INUCLIENTS=1`, `emgr` skips `bosboot`, and phase 3
+rebuilds the boot image.
+
+## Limitations
+
+- `async` is not supported.
+- Modules that have their own action plugin are called directly. `command` and `shell` are
+  handled; others that rely on controller-side work are refused (see above).
+- Not yet run on AIX. Tested on Linux with a real chroot over `local` and over `ssh` with
+  `become` (sudo).
+
+## Development
+
+```sh
+# unit tests (from a directory containing ansible_collections/local/aix_chroot)
+python -m pytest tests/unit
+
+# integration test against a real chroot (Linux, root)
+sudo tests/integration/local_chroot/run.sh
+sudo tests/integration/local_chroot/run.sh -i 'host,' -e ansible_host=127.0.0.1 -e ansible_user=admin -b
+```
+
+To publish under your own Galaxy namespace, change `namespace` in `galaxy.yml`, the author
+lines in `galaxy.yml` and `plugins/modules/chroot_exec.py`, and the `local.aix_chroot`
+references in the plugin, docs and playbooks.
+
+## License
+
+GNU General Public License v3.0 or later. See [LICENSE](LICENSE).

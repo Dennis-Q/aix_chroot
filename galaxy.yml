@@ -1,0 +1,19 @@
+namespace: local
+name: aix_chroot
+version: 1.0.0
+readme: README.md
+authors:
+  - Your Name (@your_github_handle)
+description: Run any Ansible module inside a chroot on a remote AIX host, such as an alternate rootvg mounted at /alt_inst.
+license:
+  - GPL-3.0-or-later
+tags:
+  - aix
+  - chroot
+  - alt_disk
+  - power
+dependencies: {}
+repository: ""
+build_ignore:
+  - tests/output
+  - "*.tar.gz"
