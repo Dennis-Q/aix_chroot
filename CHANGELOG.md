@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.1.0
+
+- New action plugin `chroot_setup`: installs the chroot interpreter wrapper and returns its path,
+  so a block of ordinary, unchanged tasks can run inside the chroot.
+- Example playbook `playbooks/alt_disk_update_block.yml` using blocks.
+- Wrapper code moved to `plugins/plugin_utils/wrapper.py`, shared by both plugins.
+- Integration test covers block-style tasks.
+
 ## 1.0.0
 
 - Design doc `docs/servicing-alt-rootvg.md` with background, upstream status, flow diagram and test results.

@@ -1,15 +1,44 @@
 # local.aix_chroot
 
-Run any Ansible module inside a `chroot` on a remote AIX host, from a normal Linux controller,
-without changing the module.
+Run Ansible modules inside a `chroot` on a remote AIX host, from a normal Linux controller,
+without changing the modules.
 
 It is built for one job: servicing an **AIX alternate rootvg** (`/alt_inst`) between
 `alt_disk_copy` phase 2 and phase 3. You can then use `ibm.power_aix.emgr`, `ibm.power_aix.flrtvc`,
 `dnf` and other modules on the alternate disk instead of the running system.
 
+For the background, the design decisions and test results, see
+[docs/servicing-alt-rootvg.md](docs/servicing-alt-rootvg.md).
+
+## Two ways to use it
+
+**A block of ordinary tasks** with `chroot_setup`. Tasks are written exactly as for the live
+system; everything in the block runs inside the chroot:
+
 ```yaml
-- name: Install an ifix on the alternate rootvg
-  local.aix_chroot.chroot_exec:
+- local.aix_chroot.chroot_setup:
+    chroot_dir: /alt_inst
+  register: alt
+
+- name: Tasks in this block run inside /alt_inst
+  vars:
+    ansible_python_interpreter: "{{ alt.interpreter }}"
+    ansible_pipelining: true
+  block:
+    - ibm.power_aix.emgr:
+        action: install
+        ifix_package: /mnt/fixes/libxml2_fix9/IJ55266sAa.250716.epkg.Z
+    - ibm.power_aix.flrtvc:
+        apar: sec
+        check_only: true
+        extend_fs: false     # required inside a chroot; see the safety rules
+```
+
+**One guarded task** with `chroot_exec`. The module and its options are passed as arguments,
+and the plugin refuses or corrects anything unsafe inside a chroot:
+
+```yaml
+- local.aix_chroot.chroot_exec:
     chroot_dir: /alt_inst
     module: ibm.power_aix.emgr
     args:
@@ -17,25 +46,31 @@ It is built for one job: servicing an **AIX alternate rootvg** (`/alt_inst`) bet
       ifix_package: /mnt/fixes/libxml2_fix9/IJ55266sAa.250716.epkg.Z
 ```
 
-For the background, the design decisions and test results, see
-[docs/servicing-alt-rootvg.md](docs/servicing-alt-rootvg.md).
+| | Block with `chroot_setup` | `chroot_exec` |
+| --- | --- | --- |
+| Tasks written as usual | Yes | No, under `module:` and `args:` |
+| Safety rules (below) | **None**: you must follow them yourself | Enforced |
+| Pipelining | You set `ansible_pipelining: true` on the block | Switched on automatically |
+| Best for | Several tasks in a row, readable playbooks | Single tasks, shared playbooks, guard rails |
+
+Both can be mixed in one playbook; they install and use the same wrapper.
 
 ## How it works
 
-`chroot_exec` is an action plugin. For each task it:
-
-1. Checks on the managed host that `chroot_dir`, the Python inside it and `chroot` exist.
-2. Installs a small wrapper script under `$HOME/.ansible/aix_chroot/` of the connecting (or
-   become) user, mode `0700`:
+1. A plain remote command checks on the managed host that `chroot_dir`, the Python inside it and
+   `chroot` exist, and installs a small wrapper under `$HOME/.ansible/aix_chroot/` of the
+   connecting (or become) user, mode `0700`:
    ```sh
    #!/bin/sh
    INUCLIENTS=1; export INUCLIENTS
    exec /usr/sbin/chroot /alt_inst /opt/freeware/bin/python3 "$@"
    ```
-3. Runs the requested module with that wrapper as its Python interpreter, with pipelining
-   switched on for this one call. Pipelining sends the module on stdin, so nothing is written
-   outside the chroot. Every command the module runs and every file it reads or writes is
-   inside `chroot_dir`.
+2. Modules run with that wrapper as their Python interpreter, with pipelining on. Pipelining
+   sends the module on stdin, so nothing is written outside the chroot. Every command a module
+   runs and every file it reads or writes is inside `chroot_dir`.
+
+`chroot_setup` does step 1 and returns the wrapper path; your block does step 2.
+`chroot_exec` does both for a single module call.
 
 No `ibm.power_aix` module is modified, so upgrading that collection needs no changes here.
 
@@ -44,6 +79,8 @@ No `ibm.power_aix` module is modified, so upgrading that collection needs no cha
 - ansible-core 2.15 or later on the controller.
 - A connection that supports pipelining (`ssh`, `local`).
 - With `become` through `sudo`, `requiretty` must be off.
+- Use the same `become` settings for `chroot_setup` and the block, because the wrapper lives in
+  that user's home directory.
 - Python inside the chroot at `/opt/freeware/bin/python3` (or set `python`). An alternate rootvg
   is a clone of rootvg, so it already has Python.
 - Modules used inside the chroot must be installed on the controller as usual, for example
@@ -51,37 +88,52 @@ No `ibm.power_aix` module is modified, so upgrading that collection needs no cha
 
 ## Options
 
+Both plugins:
+
 | Option | Default | Description |
 | --- | --- | --- |
 | `chroot_dir` | required | Absolute path of the chroot, for example `/alt_inst`. |
-| `module` | required | Module to run, for example `ibm.power_aix.emgr`. |
-| `args` | `{}` | Options for that module. Paths are as seen inside the chroot. |
 | `python` | `/opt/freeware/bin/python3` | Python inside the chroot. |
 | `chroot_bin` | `/usr/sbin/chroot` | `chroot` command on the managed host. |
 | `inuclients` | `true` | Set `INUCLIENTS=1`, so `emgr` and `installp` treat the target as an alternate root (they skip `bosboot`). |
 
-Use the task `environment:` keyword for other environment variables. Check mode is passed
-to the wrapped module. Full documentation: `ansible-doc local.aix_chroot.chroot_exec`.
+`chroot_exec` only:
 
-## Safety rules built in
+| Option | Default | Description |
+| --- | --- | --- |
+| `module` | required | Module to run, for example `ibm.power_aix.emgr`. |
+| `args` | `{}` | Options for that module. Paths are as seen inside the chroot. |
 
-| Refused or enforced | Why |
+`chroot_setup` returns `interpreter` (the wrapper path) and `chroot_dir`.
+
+Use the task `environment:` keyword for other environment variables. Check mode is passed to
+the modules. Full documentation: `ansible-doc local.aix_chroot.chroot_setup` and
+`ansible-doc local.aix_chroot.chroot_exec`.
+
+## Safety rules
+
+`chroot_exec` enforces these. **Inside a `chroot_setup` block, nothing enforces them**, so
+follow them yourself:
+
+| Rule | Why |
 | --- | --- |
-| `copy`, `template`, `script`, `unarchive`, `assemble`, `fetch` | They upload files from the controller outside of the module, so the chroot cannot see them. Put files under `/alt_inst/...` with a normal task first. |
-| Controller-side actions (`set_fact`, `debug`, `add_host`, ...) and `raw`, `reboot`, `service`, `package`, `gather_facts` | They do not run a module on the target, or act on the live system. Use `setup` and `dnf` directly. |
-| `ibm.power_aix.alt_disk`, `bosboot`, `bootlist`, `reboot`, `lku` | They act on the live system or the disk itself. `alt_disk_copy` phase 3 builds the boot image and sets the bootlist. |
-| `ibm.power_aix.flrtvc` with `extend_fs: true` | Inside the chroot, `/etc/filesystems` names the live logical volumes (`hd3`, `hd9var`), so `chfs` could grow the **live** file systems. `extend_fs` is forced to `false`. |
+| No `copy`, `template`, `script`, `unarchive`, `assemble`, `fetch` | They upload files from the controller outside of the module, so the chroot cannot see them. Put files under `/alt_inst/...` with a normal task first. |
+| No controller-side actions (`set_fact`, `debug`, `add_host`, ...), `raw`, `reboot`, `service`, `package`, `gather_facts` through `chroot_exec` | They do not run a module on the target, or act on the live system. Use `setup` and `dnf` directly. In a block, controller-side actions such as `debug` and `set_fact` work normally. |
+| No `ibm.power_aix.alt_disk`, `bosboot`, `bootlist`, `reboot`, `lku` inside the chroot | They act on the live system or the disk itself. `alt_disk_copy` phase 3 builds the boot image and sets the bootlist. Run them outside the block. |
+| `ibm.power_aix.flrtvc` needs `extend_fs: false` | Inside the chroot, `/etc/filesystems` names the live logical volumes (`hd3`, `hd9var`), so `chfs` could grow the **live** file systems. `chroot_exec` forces it; in a block, set it yourself. |
 
 ## Alternate rootvg workflow
 
-[`playbooks/alt_disk_update.yml`](playbooks/alt_disk_update.yml) runs the whole flow:
+Two equivalent playbooks run the whole flow:
+[`playbooks/alt_disk_update_block.yml`](playbooks/alt_disk_update_block.yml) (blocks) and
+[`playbooks/alt_disk_update.yml`](playbooks/alt_disk_update.yml) (`chroot_exec`).
 
 1. Phase 1: `ibm.power_aix.alt_disk` clones rootvg and mounts `/alt_inst`.
-2. `chroot_exec` lists and removes blocking ifixes.
+2. Inside the chroot: list and remove blocking ifixes.
 3. Phase 2: `alt_disk_copy -P 2` applies installp updates. This uses `command` until
    [IBM/ansible-power-aix#798](https://github.com/IBM/ansible-power-aix/issues/798) is fixed;
    `ibm.power_aix.alt_disk` currently rejects phase 2 for `action: install`.
-4. `chroot_exec` installs ifixes, runs a flrtvc report and `dnf update`.
+4. Inside the chroot: install ifixes, run a flrtvc report and `dnf update`.
 5. Phase 3: `ibm.power_aix.alt_disk` builds the boot image (with the new ifixes), unmounts and
    sets the bootlist.
 
@@ -91,8 +143,8 @@ rebuilds the boot image.
 ## Limitations
 
 - `async` is not supported.
-- Modules that have their own action plugin are called directly. `command` and `shell` are
-  handled; others that rely on controller-side work are refused (see above).
+- `chroot_exec` calls modules directly. `command` and `shell` are handled; others that rely on
+  controller-side work are refused (see above).
 - Not yet run on AIX. Tested on Linux with a real chroot over `local` and over `ssh` with
   `become` (sudo).
 
@@ -107,9 +159,9 @@ sudo tests/integration/local_chroot/run.sh
 sudo tests/integration/local_chroot/run.sh -i 'host,' -e ansible_host=127.0.0.1 -e ansible_user=admin -b
 ```
 
-To publish under your own Galaxy namespace, change `namespace` in `galaxy.yml`, the author
-lines in `galaxy.yml` and `plugins/modules/chroot_exec.py`, and the `local.aix_chroot`
-references in the plugin, docs and playbooks.
+To publish under your own Galaxy namespace, change `namespace` in `galaxy.yml`, the author lines
+in `galaxy.yml` and `plugins/modules/*.py`, and the `local.aix_chroot` references in the
+plugins, docs and playbooks.
 
 ## License
 

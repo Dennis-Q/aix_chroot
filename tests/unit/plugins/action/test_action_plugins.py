@@ -10,6 +10,8 @@ from ansible.errors import AnsibleActionFail
 from ansible.playbook.task import Task
 
 from ansible_collections.local.aix_chroot.plugins.action import chroot_exec as ce
+from ansible_collections.local.aix_chroot.plugins.action import chroot_setup as cs
+from ansible_collections.local.aix_chroot.plugins.plugin_utils import wrapper as wr
 
 
 # --- prepare_call ---------------------------------------------------------
@@ -69,19 +71,19 @@ def test_prepare_call_passes_other_modules_through():
 # --- wrapper script and install command -----------------------------------
 
 def test_wrapper_script_with_inuclients():
-    text = ce.wrapper_script('/usr/sbin/chroot', '/alt_inst', '/opt/freeware/bin/python3', True)
+    text = wr.wrapper_script('/usr/sbin/chroot', '/alt_inst', '/opt/freeware/bin/python3', True)
     assert text == ('#!/bin/sh\nINUCLIENTS=1; export INUCLIENTS\n'
                     'exec /usr/sbin/chroot /alt_inst /opt/freeware/bin/python3 "$@"\n')
 
 
 def test_wrapper_script_without_inuclients_quotes_paths():
-    text = ce.wrapper_script('/usr/sbin/chroot', "/alt inst", '/opt/freeware/bin/python3', False)
+    text = wr.wrapper_script('/usr/sbin/chroot', "/alt inst", '/opt/freeware/bin/python3', False)
     assert 'INUCLIENTS' not in text
     assert "exec /usr/sbin/chroot '/alt inst' /opt/freeware/bin/python3" in text
 
 
 def _run_install(tmp_path, chroot_dir, python, chroot_bin):
-    cmd = ce.install_command(str(chroot_bin), str(chroot_dir), python, True)
+    cmd = wr.install_command(str(chroot_bin), str(chroot_dir), python, True)
     env = {'HOME': str(tmp_path / 'home'), 'PATH': '/usr/bin:/bin'}
     return subprocess.run(['/bin/sh', '-c', cmd], capture_output=True, text=True, env=env)
 
@@ -107,16 +109,16 @@ def test_install_command_writes_wrapper(tmp_path, fake_tree):
     path = res.stdout.strip().splitlines()[-1]
     assert path.startswith(str(tmp_path / 'home/.ansible/aix_chroot/python_'))
     with open(path) as f:
-        assert f.read() == ce.wrapper_script(str(chroot_bin), str(root), '/opt/freeware/bin/python3', True)
+        assert f.read() == wr.wrapper_script(str(chroot_bin), str(root), '/opt/freeware/bin/python3', True)
     import os
     import stat
     assert stat.S_IMODE(os.stat(path).st_mode) == 0o700
 
 
 @pytest.mark.parametrize('case, expected', [
-    ('no_chroot', ce.RC_NO_CHROOT),
-    ('no_python', ce.RC_NO_PYTHON),
-    ('no_chroot_bin', ce.RC_NO_CHROOT_BIN),
+    ('no_chroot', wr.RC_NO_CHROOT),
+    ('no_python', wr.RC_NO_PYTHON),
+    ('no_chroot_bin', wr.RC_NO_CHROOT_BIN),
 ])
 def test_install_command_checks(tmp_path, fake_tree, case, expected):
     root, chroot_bin = fake_tree
@@ -130,7 +132,8 @@ def test_install_command_checks(tmp_path, fake_tree, case, expected):
 
 # --- run() ------------------------------------------------------------------
 
-def _action(args, install_rc=0, install_out='/root/.ansible/aix_chroot/python_abc\n', pipelining=False):
+def _action(args, install_rc=0, install_out='/root/.ansible/aix_chroot/python_abc\n', pipelining=False,
+            plugin=ce):
     task = Task()
     task.args = args
     task.async_val = 0
@@ -142,8 +145,8 @@ def _action(args, install_rc=0, install_out='/root/.ansible/aix_chroot/python_ab
     connection.get_option.side_effect = options.get
     connection.set_option.side_effect = options.__setitem__
     connection._shell.tmpdir = None
-    action = ce.ActionModule(task, connection, mock.MagicMock(), loader=None, templar=None,
-                             shared_loader_obj=None)
+    action = plugin.ActionModule(task, connection, mock.MagicMock(), loader=None, templar=None,
+                                 shared_loader_obj=None)
     action._low_level_execute_command = mock.MagicMock(
         return_value={'rc': install_rc, 'stdout': install_out, 'stderr': 'boom'})
     seen = {}
@@ -170,9 +173,9 @@ def test_run_executes_module_through_wrapper_with_pipelining():
 
 
 @pytest.mark.parametrize('rc, message', [
-    (ce.RC_NO_CHROOT, 'Is the alternate rootvg mounted'),
-    (ce.RC_NO_PYTHON, 'Set the python option'),
-    (ce.RC_NO_CHROOT_BIN, 'not found on the managed host'),
+    (wr.RC_NO_CHROOT, 'Is the alternate rootvg mounted'),
+    (wr.RC_NO_PYTHON, 'Set the python option'),
+    (wr.RC_NO_CHROOT_BIN, 'not found on the managed host'),
     (1, 'Failed to install'),
 ])
 def test_run_reports_install_failures(rc, message):
@@ -203,3 +206,49 @@ def test_run_restores_pipelining_when_module_raises():
     with pytest.raises(RuntimeError):
         action.run(task_vars={})
     assert options['pipelining'] is False
+
+
+# --- chroot_setup -------------------------------------------------------------
+
+def test_setup_returns_interpreter_without_running_a_module():
+    action, seen, options = _action({'chroot_dir': '/alt_inst/'}, plugin=cs)
+    result = action.run(task_vars={})
+    assert result['interpreter'] == '/root/.ansible/aix_chroot/python_abc'
+    assert result['chroot_dir'] == '/alt_inst'
+    assert result['changed'] is False
+    assert 'ansible_pipelining: true' in result['msg']
+    assert not seen
+    assert options['pipelining'] is False
+    cmd = action._low_level_execute_command.call_args[0][0]
+    assert cmd == wr.install_command('/usr/sbin/chroot', '/alt_inst', '/opt/freeware/bin/python3', True)
+
+
+def test_setup_passes_options_to_wrapper():
+    action, _, _ = _action({'chroot_dir': '/alt_inst', 'python': '/usr/bin/python3',
+                            'chroot_bin': '/usr/bin/chroot', 'inuclients': False}, plugin=cs)
+    action.run(task_vars={})
+    cmd = action._low_level_execute_command.call_args[0][0]
+    assert cmd == wr.install_command('/usr/bin/chroot', '/alt_inst', '/usr/bin/python3', False)
+
+
+def test_setup_rejects_module_option():
+    action, _, _ = _action({'chroot_dir': '/alt_inst', 'module': 'ibm.power_aix.emgr'}, plugin=cs)
+    with pytest.raises(AnsibleActionFail):
+        action.run(task_vars={})
+
+
+@pytest.mark.parametrize('rc, message', [
+    (wr.RC_NO_CHROOT, 'Is the alternate rootvg mounted'),
+    (wr.RC_NO_PYTHON, 'Set the python option'),
+])
+def test_setup_reports_install_failures(rc, message):
+    action, _, _ = _action({'chroot_dir': '/alt_inst'}, install_rc=rc, plugin=cs)
+    with pytest.raises(AnsibleActionFail, match=message):
+        action.run(task_vars={})
+
+
+def test_setup_requires_pipelining_capable_connection():
+    action, _, _ = _action({'chroot_dir': '/alt_inst'}, plugin=cs)
+    action._connection.has_pipelining = False
+    with pytest.raises(AnsibleActionFail, match='pipelining'):
+        action.run(task_vars={})

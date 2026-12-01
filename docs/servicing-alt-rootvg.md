@@ -4,16 +4,31 @@ As of 2026-11-30. Exported from the team's shared design doc.
 
 ## Summary
 
-We update and patch an AIX alternate rootvg (`/alt_inst`) entirely from our Linux Ansible controller, with our own small collection `local.aix_chroot`. Its one action plugin, `chroot_exec`, runs any module (emgr, flrtvc, dnf, command) inside the chroot on the AIX host. **No IBM module is changed**, so upgrading `ibm.power_aix` never conflicts with our code.
+We update and patch an AIX alternate rootvg (`/alt_inst`) entirely from our Linux Ansible controller, with our own small collection `local.aix_chroot`. It runs any module (emgr, flrtvc, dnf, command) inside the chroot on the AIX host. **No IBM module is changed**, so upgrading `ibm.power_aix` never conflicts with our code.
+
+There are two ways to use it:
+
+- **A block of ordinary tasks** (`chroot_setup`): tasks are written exactly as for the live system, and everything in the block runs inside `/alt_inst`. No safety rules are enforced.
+- **One guarded task** (`chroot_exec`): the module goes under `module:` and `args:`, and the plugin refuses or corrects anything unsafe in a chroot.
 
 ```yaml
+- local.aix_chroot.chroot_setup:
+    chroot_dir: /alt_inst
+  register: alt
+
+- vars:
+    ansible_python_interpreter: "{{ alt.interpreter }}"
+    ansible_pipelining: true
+  block:
+    - ibm.power_aix.emgr: { action: install, ifix_package: /mnt/fixes/libxml2_fix9/IJ55266sAa.250716.epkg.Z }
+
 - local.aix_chroot.chroot_exec:
     chroot_dir: /alt_inst
     module: ibm.power_aix.emgr
-    args: { action: install, ifix_package: /mnt/fixes/libxml2_fix9/IJ55266sAa.250716.epkg.Z }
+    args: { action: list }
 ```
 
-1. **Now:** install `local.aix_chroot` 1.0.0 on the controller and use [`playbooks/alt_disk_update.yml`](../playbooks/alt_disk_update.yml).
+1. **Now:** install `local.aix_chroot` 1.1.0 on the controller and use [`playbooks/alt_disk_update_block.yml`](../playbooks/alt_disk_update_block.yml) or [`playbooks/alt_disk_update.yml`](../playbooks/alt_disk_update.yml).
 2. **Upstream:** the alt_disk phase 2 bug (IBM issue 798) still needs fixing in `ibm.power_aix`. Until then the playbook runs phase 2 with `alt_disk_copy` directly.
 3. **Optional:** IBM could later add chroot support to its own modules. We don't depend on it.
 
@@ -63,9 +78,9 @@ The review fixes are prepared on branch `alt-rootvg-chroot` of `ansible-power-ai
 
 Check mode in emgr is broken upstream too, not caused by this change: `(action in [...]) and (action == 'remove' and ...)` can never be true.
 
-## How chroot_exec works
+## How it works
 
-`chroot_exec` is an action plugin: it runs on the controller and drives one module call on the AIX host. For each task it:
+Both plugins are action plugins: they run on the controller. `chroot_exec` drives one module call on the AIX host; `chroot_setup` does steps 1 and 2 only and returns the wrapper path, and your block does step 3. For each `chroot_exec` task:
 
 1. Checks on the AIX host that `/alt_inst`, the Python inside it and `/usr/sbin/chroot` exist. A missing chroot fails with "Is the alternate rootvg mounted?".
 2. Writes a small wrapper to `$HOME/.ansible/aix_chroot/` of the connecting (or become) user, mode `0700`, using a plain remote command:
@@ -77,7 +92,7 @@ Check mode in emgr is broken upstream too, not caused by this change: `(action i
    ```
 3. Runs the requested module with that wrapper as its Python and pipelining switched on for this call only. Pipelining sends the module on stdin, so nothing is written outside the chroot. Every command the module runs and every file it reads or writes is inside `/alt_inst`.
 
-![chroot_exec flow: the controller task installs the wrapper on the AIX host, pipes the module to it, the module runs inside /alt_inst, and its JSON result returns to the task](images/chroot_exec_flow.png)
+![chroot_exec flow (a chroot_setup block works the same way): the controller task installs the wrapper on the AIX host, pipes the module to it, the module runs inside /alt_inst, and its JSON result returns to the task](images/chroot_exec_flow.png)
 
 (1) An SSH command checks the paths and writes the wrapper. (2) A second SSH call pipes the module to the wrapper on stdin. (3) The wrapper starts Python inside `/alt_inst` with `INUCLIENTS=1`, and the module runs there. (4) The module's JSON result goes back to the task.
 
@@ -85,8 +100,8 @@ Tested on 2026-11-30 on Linux with a real chroot (ansible-core 2.22). Not yet ru
 
 | Test | Result |
 | --- | --- |
-| Unit tests | 36 of 36 pass |
-| Integration test, `local` connection | All 12 checks pass: commands, files and `INUCLIENTS` inside the chroot; task `environment` passed through; check mode respected; refusals work |
+| Unit tests | 42 of 42 pass |
+| Integration test, `local` connection | All 18 checks pass: commands, files and `INUCLIENTS` inside the chroot, both through `chroot_exec` and in a `chroot_setup` block; task `environment` passed through; check mode respected; refusals work; tasks after the block run on the live system again |
 | Same integration test over SSH, non-root user with `become` (sudo) | All checks pass; wrapper installed in the become user's home |
 | An `ibm.power_aix.emgr` task through `chroot_exec` | The IBM module loaded and ran inside the chroot (it tried `emgr -l`, which doesn't exist on Linux) |
 | `ansible-doc`, `validate-modules`, pycodestyle, yamllint, `ansible-galaxy collection build` and install | Clean |
@@ -98,32 +113,32 @@ Current ansible-core treats an interpreter setting such as `env INUCLIENTS=1 chr
 On the Linux controller, from a release tarball or from a clone of this repository:
 
 ```bash
-ansible-galaxy collection install local-aix_chroot-1.0.0.tar.gz ibm.power_aix
+ansible-galaxy collection install local-aix_chroot-1.1.0.tar.gz ibm.power_aix
 ```
 
-The inventory needs nothing special: just the AIX hosts in group `aix`, with root or sudo access. The full update flow is in [`playbooks/alt_disk_update.yml`](../playbooks/alt_disk_update.yml):
+The inventory needs nothing special: just the AIX hosts in group `aix`, with root or sudo access. The full update flow is in two equivalent playbooks: [`playbooks/alt_disk_update_block.yml`](../playbooks/alt_disk_update_block.yml) (blocks of ordinary tasks) and [`playbooks/alt_disk_update.yml`](../playbooks/alt_disk_update.yml) (`chroot_exec` per task):
 
 ```bash
-ansible-playbook -i inventory playbooks/alt_disk_update.yml -l aixhost -e altdisk=hdisk1
+ansible-playbook -i inventory playbooks/alt_disk_update_block.yml -l aixhost -e altdisk=hdisk1
 ```
 
 Notes:
 
 - **Phase 3 sets `bootlist: true`.** `ibm.power_aix.alt_disk` otherwise passes `-B` and leaves the bootlist alone, unlike our manual `alt_disk_copy`.
-- **The playbook passed a syntax check, but has not run on AIX yet.** Start with one test LPAR.
+- **The playbooks passed a syntax check, but have not run on AIX yet.** Start with one test LPAR.
 - **To publish under our own Galaxy namespace**, change `local` in `galaxy.yml`, the author lines, and the `local.aix_chroot` references. The [README](../README.md) lists them.
 
 ## Caveats and safety rules
 
-The plugin enforces the dangerous cases itself. The rest is up to us.
+`chroot_exec` enforces the dangerous cases itself. **Inside a `chroot_setup` block nothing is enforced**, so the rules in the first four rows are up to us there.
 
-| Rule | Enforced by the plugin? | Why |
+| Rule | Enforced by `chroot_exec`? | Why |
 | --- | --- | --- |
 | No `copy`, `template`, `script`, `unarchive`, `assemble`, `fetch` through `chroot_exec` | Yes, refused | They upload files from the controller, which the chroot cannot see. Put files under `/alt_inst/...` with a normal task first. |
 | No `ibm.power_aix.alt_disk`, `bosboot`, `bootlist`, `reboot`, `lku` inside the chroot | Yes, refused | They act on the live system or on the disk itself. Phase 3 builds the boot image and sets the bootlist. |
 | No controller-side actions (`set_fact`, `debug`, `add_host`, ...), `raw`, `service`, `package`, `gather_facts` | Yes, refused | They don't run a module on the target, or act on the live system. Use `setup` and `dnf` directly. |
 | flrtvc `extend_fs` must be `false` | Yes, forced; `true` fails | Inside the chroot, `/etc/filesystems` names the live `hd3`/`hd9var`, so `chfs` could resize the **live** filesystems. |
-| The connection must support pipelining | Yes, checked | `ssh` and `local` do. |
+| The connection must support pipelining | Yes, checked (also by `chroot_setup`) | `ssh` and `local` do. In a block, also set `ansible_pipelining: true`. |
 | With `become` through sudo, `requiretty` must be off | No | Pipelining does not work when sudo requires a TTY. Root over SSH also works. |
 | Do all chroot work between phase 2 and phase 3 | No (the playbook does it in that order) | `INUCLIENTS=1` makes emgr skip bosboot. Phase 3 rebuilds the boot image with the new ifixes. |
 | Fix files must be visible inside the chroot | No | Paths in `args` are relative to `/alt_inst`. In our example, `/mnt` is visible inside the chroot after phase 2. |
@@ -139,11 +154,11 @@ We chose a separate collection over patching IBM's modules because it survives e
 | Patch emgr (Mik3yZ's change, issue 797) | Large, per module | Needs rebasing | No |
 | Shared chroot helper inside IBM's collection | Small, per module; IBM must accept it | Yes, once merged | Yes |
 | Interpreter wrapper plus dynamic `-alt` hosts (our first prototype) | None | Yes | Yes, but needs a wrapper file and alias hosts |
-| **`local.aix_chroot.chroot_exec`** | **None** | **Yes** | **Yes** |
+| **`local.aix_chroot`: `chroot_setup` blocks or `chroot_exec`** | **None** | **Yes** | **Yes** |
 
 Next steps:
 
-- [ ] Run `playbooks/alt_disk_update.yml` against one test LPAR and confirm `chroot_exec` works over SSH on AIX.
+- [ ] Run `playbooks/alt_disk_update_block.yml` against one test LPAR and confirm the block style and `chroot_exec` work over SSH on AIX.
 - [ ] Push `aix_chroot` to our own Git repository; choose a Galaxy namespace if we want to publish it.
 - [ ] Submit the alt_disk phase fix (798) to IBM as its own small pull request; then switch phase 2 in the playbook back to `ibm.power_aix.alt_disk`.
 - [ ] Optionally offer IBM the emgr fixes from 797 (`mkstemp`, not deleting a user's `list_file`).

@@ -10,12 +10,13 @@ the module needs no changes.
 """
 from __future__ import annotations
 
-import hashlib
-import posixpath
-import shlex
-
 from ansible.errors import AnsibleActionFail
 from ansible.plugins.action import ActionBase
+from ansible_collections.local.aix_chroot.plugins.plugin_utils.wrapper import (
+    WRAPPER_ARGUMENT_SPEC,
+    check_paths,
+    install_wrapper,
+)
 
 BUILTIN_PREFIXES = ('ansible.builtin.', 'ansible.legacy.')
 
@@ -66,16 +67,10 @@ ENFORCED_ARGS = {
 }
 
 ARGUMENT_SPEC = dict(
-    chroot_dir=dict(type='path', required=True),
     module=dict(type='str', required=True),
     args=dict(type='dict', default={}),
-    python=dict(type='str', default='/opt/freeware/bin/python3'),
-    chroot_bin=dict(type='str', default='/usr/sbin/chroot'),
-    inuclients=dict(type='bool', default=True),
+    **WRAPPER_ARGUMENT_SPEC,
 )
-
-WRAPPER_DIR = '.ansible/aix_chroot'
-RC_NO_CHROOT, RC_NO_PYTHON, RC_NO_CHROOT_BIN = 3, 4, 5
 
 
 def builtin_short_name(module):
@@ -115,37 +110,6 @@ def prepare_call(module, args):
     return module, args
 
 
-def wrapper_script(chroot_bin, chroot_dir, python, inuclients):
-    """Return the text of the interpreter wrapper installed on the managed host."""
-    lines = ['#!/bin/sh']
-    if inuclients:
-        lines.append('INUCLIENTS=1; export INUCLIENTS')
-    lines.append(f'exec {shlex.quote(chroot_bin)} {shlex.quote(chroot_dir)} {shlex.quote(python)} "$@"')
-    return '\n'.join(lines) + '\n'
-
-
-def install_command(chroot_bin, chroot_dir, python, inuclients):
-    """Return a POSIX shell command that checks the chroot and installs the wrapper.
-
-    The command prints the absolute path of the wrapper as its last line.
-    """
-    body = wrapper_script(chroot_bin, chroot_dir, python, inuclients)
-    tag = hashlib.sha256(body.encode('utf-8')).hexdigest()[:16]
-    inner_python = posixpath.join(chroot_dir, python.lstrip('/'))
-    q = shlex.quote
-    return (
-        f'test -d {q(chroot_dir)} || exit {RC_NO_CHROOT}; '
-        f'test -x {q(inner_python)} || exit {RC_NO_PYTHON}; '
-        f'test -x {q(chroot_bin)} || exit {RC_NO_CHROOT_BIN}; '
-        'umask 077; '
-        f'd="${{HOME:-/}}"; d="${{d%/}}/{WRAPPER_DIR}"; '
-        'mkdir -p "$d" || exit 1; '
-        f'f="$d/python_{tag}"; '
-        f'printf %s {q(body)} > "$f.$$" && chmod 700 "$f.$$" && mv -f "$f.$$" "$f" || exit 1; '
-        'echo "$f"'
-    )
-
-
 class ActionModule(ActionBase):
 
     TRANSFERS_FILES = False
@@ -158,12 +122,7 @@ class ActionModule(ActionBase):
         del tmp
 
         params = self.validate_argument_spec(argument_spec=ARGUMENT_SPEC)[1]
-        chroot_dir = posixpath.normpath(params['chroot_dir'])
-        if not posixpath.isabs(chroot_dir) or chroot_dir == '/':
-            raise AnsibleActionFail(f"chroot_dir must be an absolute path other than '/', got {chroot_dir!r}.")
-        python = params['python']
-        if not posixpath.isabs(python):
-            raise AnsibleActionFail(f"python must be an absolute path inside the chroot, got {python!r}.")
+        chroot_dir = check_paths(params['chroot_dir'], params['python'])
 
         module, module_args = prepare_call(params['module'], params['args'])
 
@@ -171,20 +130,7 @@ class ActionModule(ActionBase):
             raise AnsibleActionFail(
                 f"connection {self._connection.transport!r} does not support pipelining, which chroot_exec requires.")
 
-        res = self._low_level_execute_command(
-            install_command(params['chroot_bin'], chroot_dir, python, params['inuclients']))
-        rc = res.get('rc')
-        if rc == RC_NO_CHROOT:
-            raise AnsibleActionFail(f"{chroot_dir} does not exist on the managed host. Is the alternate rootvg mounted?")
-        if rc == RC_NO_PYTHON:
-            raise AnsibleActionFail(f"{python} not found inside {chroot_dir}. Set the python option.")
-        if rc == RC_NO_CHROOT_BIN:
-            raise AnsibleActionFail(f"{params['chroot_bin']} not found on the managed host.")
-        stdout_lines = [line for line in res.get('stdout', '').splitlines() if line.strip()]
-        if rc != 0 or not stdout_lines:
-            raise AnsibleActionFail(
-                f"Failed to install the chroot interpreter wrapper (rc={rc}): {res.get('stderr', '').strip()}")
-        wrapper = stdout_lines[-1].strip()
+        wrapper = install_wrapper(self, chroot_dir, params['python'], params['chroot_bin'], params['inuclients'])
 
         module_vars = dict(task_vars or {})
         module_vars['ansible_python_interpreter'] = wrapper

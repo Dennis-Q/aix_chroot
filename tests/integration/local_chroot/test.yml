@@ -84,10 +84,40 @@
       register: missing
       ignore_errors: true
 
+    - name: chroot_setup returns the wrapper path
+      local.aix_chroot.chroot_setup:
+        chroot_dir: "{{ alt_root }}"
+      register: alt
+
+    - name: Unchanged tasks inside a block run in the chroot
+      vars:
+        ansible_python_interpreter: "{{ alt.interpreter }}"
+        ansible_pipelining: true
+      block:
+        - name: block command sees the chroot
+          ansible.builtin.command: cat /etc/marker
+          register: block_cmd
+
+        - name: block shell gets INUCLIENTS and the task environment
+          ansible.builtin.shell: echo "$INUCLIENTS $EXTRA"
+          environment:
+            EXTRA: from-block
+          register: block_shell
+
+        - name: block file module writes inside the chroot
+          ansible.builtin.file:
+            path: /etc/created_by_block
+            state: touch
+
+    - name: After the block, tasks run on the live system again
+      ansible.builtin.stat:
+        path: /etc/marker
+      register: live_after_block
+
     - name: Files on the host side of the chroot
       ansible.builtin.stat:
         path: "{{ alt_root }}/etc/{{ item }}"
-      loop: [created_by_ansible, not_created]
+      loop: [created_by_ansible, not_created, created_by_block]
       register: host_files
 
     - name: Check the results
@@ -105,3 +135,9 @@
           - refused_copy is failed and 'uploads files' in refused_copy.msg
           - refused_flrtvc is failed and 'extend_fs' in refused_flrtvc.msg
           - missing is failed and 'Is the alternate rootvg mounted' in missing.msg
+          - alt.interpreter is search('/.ansible/aix_chroot/python_')
+          - alt is not changed
+          - block_cmd.stdout == 'alternate rootvg'
+          - block_shell.stdout == '1 from-block'
+          - host_files.results[2].stat.exists
+          - not live_after_block.stat.exists

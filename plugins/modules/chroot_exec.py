@@ -69,6 +69,8 @@ notes:
   - The chroot must contain I(python), and the modules' own Python dependencies.
     For an alternate rootvg this is true, because it is a clone of rootvg.
 seealso:
+  - module: local.aix_chroot.chroot_setup
+    description: Run a block of unchanged tasks inside the chroot instead, without these safety rules.
   - module: ibm.power_aix.alt_disk
 author:
   - Your Name (@your_github_handle)

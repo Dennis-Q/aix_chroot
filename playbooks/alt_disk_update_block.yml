@@ -1,0 +1,99 @@
+---
+# Same flow as alt_disk_update.yml, but the chroot work is written as ordinary tasks
+# inside a block that runs in /alt_inst (local.aix_chroot.chroot_setup).
+#
+#   ansible-playbook -i inventory alt_disk_update_block.yml -l aixhost -e altdisk=hdisk1
+#
+# A block has no safety rules. Inside it, do NOT use ibm.power_aix.alt_disk, bosboot,
+# bootlist, reboot or lku (they would act inside the chroot), nor copy/template, and
+# always set extend_fs: false for ibm.power_aix.flrtvc.
+- name: Update the alternate rootvg
+  hosts: aix
+  gather_facts: false
+  vars:
+    altdisk: hdisk1
+    alt_root: /alt_inst
+    image_location: /mnt                # installp images; also visible inside the chroot after phase 2
+    installp_bundle: update_all
+    installp_flags: acgXY
+    ifix_labels_to_remove: []           # e.g. [IJ12345s1a]
+    ifix_packages: []                   # paths inside the chroot, e.g. [/mnt/fixes/IJ55266sAa.250716.epkg.Z]
+    run_flrtvc_report: true
+    run_dnf_update: true
+  tasks:
+    - name: Phase 1 - clone rootvg to the alternate disk
+      ibm.power_aix.alt_disk:
+        action: copy
+        targets: ["{{ altdisk }}"]
+        phases_to_execute: "1"
+
+    - name: Prepare the alternate rootvg chroot
+      local.aix_chroot.chroot_setup:
+        chroot_dir: "{{ alt_root }}"
+      register: alt
+
+    - name: Before the update, inside the alternate rootvg
+      vars:
+        ansible_python_interpreter: "{{ alt.interpreter }}"
+        ansible_pipelining: true
+      block:
+        - name: List ifixes
+          ibm.power_aix.emgr:
+            action: list
+          register: alt_ifixes
+
+        - name: Remove ifixes that block the update
+          ibm.power_aix.emgr:
+            action: remove
+            ifix_label: "{{ item }}"
+          loop: "{{ ifix_labels_to_remove }}"
+
+    # ibm.power_aix.alt_disk action=install rejects phase 2 until IBM fixes
+    # https://github.com/IBM/ansible-power-aix/issues/798, so run alt_disk_copy directly.
+    - name: Phase 2 - install updates on the alternate rootvg
+      ansible.builtin.command:
+        argv:
+          - alt_disk_copy
+          - -P
+          - "2"
+          - -b
+          - "{{ installp_bundle }}"
+          - -I
+          - "{{ installp_flags }}"
+          - -l
+          - "{{ image_location }}"
+          - -d
+          - "{{ altdisk }}"
+      changed_when: true
+
+    - name: After the update, inside the alternate rootvg
+      vars:
+        ansible_python_interpreter: "{{ alt.interpreter }}"
+        ansible_pipelining: true
+      block:
+        - name: Install ifixes
+          ibm.power_aix.emgr:
+            action: install
+            ifix_package: "{{ item }}"
+          loop: "{{ ifix_packages }}"
+
+        - name: Security report
+          ibm.power_aix.flrtvc:
+            apar: sec
+            check_only: true
+            extend_fs: false            # required inside a chroot
+          register: alt_flrtvc
+          when: run_flrtvc_report | bool
+
+        - name: Update open source packages
+          ansible.builtin.command: /opt/freeware/bin/dnf -y update
+          register: alt_dnf
+          changed_when: "'Nothing to do' not in alt_dnf.stdout"
+          when: run_dnf_update | bool
+
+    - name: Phase 3 - build boot image, unmount and set the bootlist
+      ibm.power_aix.alt_disk:
+        action: copy
+        targets: ["{{ altdisk }}"]
+        phases_to_execute: "3"
+        bootlist: true   # point the bootlist at the alternate disk, as plain alt_disk_copy does
