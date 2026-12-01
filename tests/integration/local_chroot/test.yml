@@ -28,6 +28,22 @@
         EXTRA: from-task
       register: shell_out
 
+    - name: shell with cmd, as in a normal task
+      local.aix_chroot.chroot_exec:
+        chroot_dir: "{{ alt_root }}"
+        module: ansible.builtin.shell
+        args:
+          cmd: "cat /etc/marker"
+      register: shell_cmd
+
+    - name: command with argv
+      local.aix_chroot.chroot_exec:
+        chroot_dir: "{{ alt_root }}"
+        module: ansible.builtin.command
+        args:
+          argv: [cat, /etc/marker]
+      register: cmd_argv
+
     - name: inuclients false leaves it unset
       local.aix_chroot.chroot_exec:
         chroot_dir: "{{ alt_root }}"
@@ -126,6 +142,8 @@
           - not live_marker.stat.exists
           - cmd_out.stdout == 'alternate rootvg'
           - cmd_out.chroot_dir == alt_root
+          - shell_cmd.stdout == 'alternate rootvg'
+          - cmd_argv.stdout == 'alternate rootvg'
           - shell_out.stdout == '1 from-task'
           - no_inu.stdout == '[unset]'
           - created is changed

@@ -1,6 +1,6 @@
 namespace: local
 name: aix_chroot
-version: 1.1.0
+version: 1.1.1
 readme: README.md
 authors:
   - Your Name (@your_github_handle)

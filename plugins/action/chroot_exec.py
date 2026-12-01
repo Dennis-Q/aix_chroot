@@ -100,11 +100,16 @@ def prepare_call(module, args):
                 f"{module} option {option}={args[option]!r} is unsafe inside a chroot; it must be {value!r}.")
         args[option] = value
 
-    if short == 'shell':
-        # ansible.builtin.shell is an action plugin over the command module.
-        module = 'ansible.legacy.command'
-        args['_uses_shell'] = True
-    elif short == 'command':
+    if short in ('shell', 'command'):
+        if 'cmd' in args:
+            # For a normal task, ansible-core turns 'cmd' into '_raw_params' while parsing
+            # the task; before 2.19 the command module itself does not accept 'cmd'.
+            if '_raw_params' in args:
+                raise AnsibleActionFail(f"{module}: use either 'cmd' or '_raw_params' in args, not both.")
+            args['_raw_params'] = args.pop('cmd')
+        if short == 'shell':
+            # ansible.builtin.shell is an action plugin over the command module.
+            args['_uses_shell'] = True
         module = 'ansible.legacy.command'
 
     return module, args

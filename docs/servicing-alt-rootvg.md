@@ -28,7 +28,7 @@ There are two ways to use it:
     args: { action: list }
 ```
 
-1. **Now:** install `local.aix_chroot` 1.1.0 on the controller and use [`playbooks/alt_disk_update_block.yml`](../playbooks/alt_disk_update_block.yml) or [`playbooks/alt_disk_update.yml`](../playbooks/alt_disk_update.yml).
+1. **Now:** install `local.aix_chroot` 1.1.1 on the controller and use [`playbooks/alt_disk_update_block.yml`](../playbooks/alt_disk_update_block.yml) or [`playbooks/alt_disk_update.yml`](../playbooks/alt_disk_update.yml).
 2. **Upstream:** the alt_disk phase 2 bug (IBM issue 798) still needs fixing in `ibm.power_aix`. Until then the playbook runs phase 2 with `alt_disk_copy` directly.
 3. **Optional:** IBM could later add chroot support to its own modules. We don't depend on it.
 
@@ -110,11 +110,21 @@ Current ansible-core treats an interpreter setting such as `env INUCLIENTS=1 chr
 
 ## Installing and using the collection
 
-On the Linux controller, from a release tarball or from a clone of this repository:
+Each setup pins a released version in its `requirements.yml`, so new commits on `main` never change existing setups:
+
+```yaml
+collections:
+  - name: https://github.com/Dennis-Q/aix_chroot.git
+    type: git
+    version: 1.1.1
+  - name: ibm.power_aix
+```
 
 ```bash
-ansible-galaxy collection install local-aix_chroot-1.1.0.tar.gz ibm.power_aix
+ansible-galaxy collection install -r requirements.yml
 ```
+
+To upgrade, change `version:` to a newer release tag and install again with `--force`. The [README](../README.md#installing-a-version) explains versions and how to release one.
 
 The inventory needs nothing special: just the AIX hosts in group `aix`, with root or sudo access. The full update flow is in two equivalent playbooks: [`playbooks/alt_disk_update_block.yml`](../playbooks/alt_disk_update_block.yml) (blocks of ordinary tasks) and [`playbooks/alt_disk_update.yml`](../playbooks/alt_disk_update.yml) (`chroot_exec` per task):
 

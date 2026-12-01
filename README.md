@@ -10,6 +10,32 @@ It is built for one job: servicing an **AIX alternate rootvg** (`/alt_inst`) bet
 For the background, the design decisions and test results, see
 [docs/servicing-alt-rootvg.md](docs/servicing-alt-rootvg.md).
 
+## Installing a version
+
+Pin a released version in your playbook project's `requirements.yml`, so new commits on `main`
+never change existing setups:
+
+```yaml
+collections:
+  - name: https://github.com/Dennis-Q/aix_chroot.git
+    type: git
+    version: 1.1.1          # a release tag; "main" would mean "latest, unreleased"
+  - name: ibm.power_aix
+```
+
+```sh
+ansible-galaxy collection install -r requirements.yml
+```
+
+To upgrade a setup, change `version:` to a newer tag and install again with `--force`
+(a plain install skips a collection that is already installed). Each release on GitHub also
+has the built `local-aix_chroot-<version>.tar.gz` attached, for hosts without git access:
+`ansible-galaxy collection install local-aix_chroot-1.1.1.tar.gz`.
+
+Versions follow [semantic versioning](https://semver.org): `1.1.x` = fixes, `1.x.0` = new
+features that keep existing playbooks working, `2.0.0` = changes that may break them. See
+[CHANGELOG.md](CHANGELOG.md) for what changed.
+
 ## Two ways to use it
 
 **A block of ordinary tasks** with `chroot_setup`. Tasks are written exactly as for the live
@@ -76,7 +102,7 @@ No `ibm.power_aix` module is modified, so upgrading that collection needs no cha
 
 ## Requirements
 
-- ansible-core 2.15 or later on the controller.
+- ansible-core 2.15 or later on the controller (tested with 2.18 and 2.22).
 - A connection that supports pipelining (`ssh`, `local`).
 - With `become` through `sudo`, `requiretty` must be off.
 - Use the same `become` settings for `chroot_setup` and the block, because the wrapper lives in
@@ -162,6 +188,19 @@ sudo tests/integration/local_chroot/run.sh -i 'host,' -e ansible_host=127.0.0.1 
 To publish under your own Galaxy namespace, change `namespace` in `galaxy.yml`, the author lines
 in `galaxy.yml` and `plugins/modules/*.py`, and the `local.aix_chroot` references in the
 plugins, docs and playbooks.
+
+## Releasing a version
+
+1. Set `version:` in `galaxy.yml` and add a `CHANGELOG.md` entry; commit and push to `main`.
+2. Tag that commit and push the tag (a plain `git push` does not send tags):
+   ```sh
+   git tag -a 1.2.0 -m "local.aix_chroot 1.2.0"
+   git push origin 1.2.0
+   ```
+3. On GitHub, **Releases** → **Draft a new release**: choose the tag, paste the changelog
+   entry, attach the tarball from `ansible-galaxy collection build`, and publish.
+
+Release tags are protected by a tag ruleset, so a published version always means the same code.
 
 ## License
 

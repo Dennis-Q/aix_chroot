@@ -37,13 +37,29 @@ def test_prepare_call_collection_module_with_builtin_short_name_is_allowed():
 
 
 def test_prepare_call_maps_shell_to_command():
-    module, args = ce.prepare_call('ansible.builtin.shell', {'cmd': 'echo $HOME'})
+    module, args = ce.prepare_call('ansible.builtin.shell', {'cmd': '/usr/bin/oslevel -s'})
     assert module == 'ansible.legacy.command'
-    assert args == {'cmd': 'echo $HOME', '_uses_shell': True}
+    assert args == {'_raw_params': '/usr/bin/oslevel -s', '_uses_shell': True}
 
 
 def test_prepare_call_maps_command():
-    assert ce.prepare_call('command', {'cmd': 'true'}) == ('ansible.legacy.command', {'cmd': 'true'})
+    assert ce.prepare_call('command', {'cmd': 'true'}) == ('ansible.legacy.command', {'_raw_params': 'true'})
+
+
+@pytest.mark.parametrize('module', ['shell', 'ansible.builtin.command'])
+def test_prepare_call_keeps_raw_params_and_argv(module):
+    assert ce.prepare_call(module, {'_raw_params': 'true'})[1]['_raw_params'] == 'true'
+    args = ce.prepare_call(module, {'argv': ['/usr/bin/oslevel', '-s'], 'chdir': '/tmp'})[1]
+    assert args['argv'] == ['/usr/bin/oslevel', '-s'] and args['chdir'] == '/tmp' and 'cmd' not in args
+
+
+def test_prepare_call_rejects_cmd_and_raw_params_together():
+    with pytest.raises(AnsibleActionFail, match="either 'cmd' or '_raw_params'"):
+        ce.prepare_call('shell', {'cmd': 'true', '_raw_params': 'false'})
+
+
+def test_prepare_call_leaves_cmd_of_other_modules_alone():
+    assert ce.prepare_call('community.general.foo', {'cmd': 'x'})[1] == {'cmd': 'x'}
 
 
 def test_prepare_call_forces_flrtvc_extend_fs_false():

@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.1.1
+
+- `chroot_exec`: `cmd` in `args` of `ansible.builtin.command` and `ansible.builtin.shell` failed
+  with "Unsupported parameters ... cmd" on ansible-core 2.18 and older. It is now passed as
+  `_raw_params`, as ansible-core does for normal tasks.
+- README: how to pin a version in `requirements.yml`, and how to release one.
+
 ## 1.1.0
 
 - New action plugin `chroot_setup`: installs the chroot interpreter wrapper and returns its path,
