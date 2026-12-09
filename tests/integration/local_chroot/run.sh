@@ -30,6 +30,13 @@ mkdir -p "$root/opt/freeware/bin" "$root/tmp" "$root/etc"
 chmod 1777 "$root/tmp"
 ln -s "$py" "$root/opt/freeware/bin/python3"
 echo "alternate rootvg" > "$root/etc/marker"
+# A second interpreter, like AIX's /opt/freeware/libexec/python3.9_32 for dnf, that records its use.
+mkdir -p "$root/opt/freeware/libexec"
+printf '#!/bin/sh\necho used > /tmp/python3.9_32_used\nexec %s "$@"\n' "$py" > "$root/opt/freeware/libexec/python3.9_32"
+chmod 755 "$root/opt/freeware/libexec/python3.9_32"
+# The play's ansible_python_interpreter is the controller's Python; make it exist inside the chroot too.
+pbpy=$(ansible-playbook --version | sed -n 's/^ *python version = .*(\(\/[^)]*\))$/\1/p')
+[ -z "$pbpy" ] || [ -e "$root$pbpy" ] || { mkdir -p "$root$(dirname "$pbpy")"; ln -s "$py" "$root$pbpy"; }
 
 mkdir -p "$work/collections/ansible_collections/local"
 ln -s "$coll" "$work/collections/ansible_collections/local/aix_chroot"

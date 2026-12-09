@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.2.0
+
+- `chroot_exec` and `chroot_setup`: when `python` is not set, use the host's
+  `ansible_python_interpreter` if it is an absolute path (for example
+  `/opt/freeware/libexec/python3.9_32` for `dnf`), else `/opt/freeware/bin/python3` as before.
+  Setups that already set `python`, or whose `ansible_python_interpreter` is unset or `auto`,
+  behave as in 1.1.1.
+- New return values: `python` (`chroot_setup`) and `chroot_python` (`chroot_exec`).
+- The "not found inside the chroot" error says where the interpreter path came from.
+
 ## 1.1.1
 
 - `chroot_exec`: `cmd` in `args` of `ansible.builtin.command` and `ansible.builtin.shell` failed

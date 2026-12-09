@@ -31,8 +31,11 @@ options:
   python:
     description:
       - Absolute path of the Python interpreter inside the chroot.
+      - If not set, the host's C(ansible_python_interpreter) is used when it is an absolute path,
+        because the alternate rootvg is a clone of rootvg and has the same interpreter at the same
+        path. Otherwise C(/opt/freeware/bin/python3) is used.
+      - C(auto) and other interpreter discovery values of C(ansible_python_interpreter) are ignored.
     type: str
-    default: /opt/freeware/bin/python3
   chroot_bin:
     description:
       - Path of the C(chroot) command on the managed host.
@@ -95,4 +98,10 @@ chroot_dir:
   returned: success
   type: str
   sample: /alt_inst
+python:
+  description: Python interpreter the wrapper runs inside the chroot.
+  returned: success
+  type: str
+  sample: /opt/freeware/libexec/python3.9_32
+  version_added: 1.2.0
 '''

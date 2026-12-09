@@ -125,6 +125,53 @@
             path: /etc/created_by_block
             state: touch
 
+    - name: chroot_exec uses the host's ansible_python_interpreter
+      local.aix_chroot.chroot_exec:
+        chroot_dir: "{{ alt_root }}"
+        module: ansible.builtin.command
+        args:
+          cmd: cat /tmp/python3.9_32_used
+      vars:
+        ansible_python_interpreter: /opt/freeware/libexec/python3.9_32
+      register: host_py
+
+    - name: The python option wins over ansible_python_interpreter
+      local.aix_chroot.chroot_exec:
+        chroot_dir: "{{ alt_root }}"
+        module: ansible.builtin.command
+        args:
+          cmd: cat /etc/marker
+        python: /opt/freeware/bin/python3
+      vars:
+        ansible_python_interpreter: /opt/freeware/libexec/python3.9_32
+      register: option_py
+
+    - name: An interpreter missing from the chroot names where it came from
+      local.aix_chroot.chroot_exec:
+        chroot_dir: "{{ alt_root }}"
+        module: ansible.builtin.command
+        args:
+          cmd: cat /etc/marker
+      vars:
+        ansible_python_interpreter: /no/such/python3
+      register: missing_py
+      ignore_errors: true
+
+    - name: chroot_setup uses the host's ansible_python_interpreter
+      local.aix_chroot.chroot_setup:
+        chroot_dir: "{{ alt_root }}"
+      vars:
+        ansible_python_interpreter: /opt/freeware/libexec/python3.9_32
+      register: alt32
+
+    - name: A block with that wrapper runs its tasks with that interpreter
+      vars:
+        ansible_python_interpreter: "{{ alt32.interpreter }}"
+        ansible_pipelining: true
+      block:
+        - name: block task with the second interpreter
+          ansible.builtin.command: cat /etc/marker
+
     - name: After the block, tasks run on the live system again
       ansible.builtin.stat:
         path: /etc/marker
@@ -159,3 +206,10 @@
           - block_shell.stdout == '1 from-block'
           - host_files.results[2].stat.exists
           - not live_after_block.stat.exists
+          - host_py.stdout == 'used'
+          - host_py.chroot_python == '/opt/freeware/libexec/python3.9_32'
+          - option_py.chroot_python == '/opt/freeware/bin/python3'
+          - cmd_out.chroot_python == ansible_playbook_python
+          - missing_py is failed and '(from ansible_python_interpreter) not found' in missing_py.msg
+          - alt32.python == '/opt/freeware/libexec/python3.9_32'
+          - alt32.interpreter != alt.interpreter

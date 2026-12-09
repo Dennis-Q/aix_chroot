@@ -16,6 +16,7 @@ from ansible_collections.local.aix_chroot.plugins.plugin_utils.wrapper import (
     WRAPPER_ARGUMENT_SPEC,
     check_paths,
     install_wrapper,
+    resolve_python,
 )
 
 BUILTIN_PREFIXES = ('ansible.builtin.', 'ansible.legacy.')
@@ -127,7 +128,8 @@ class ActionModule(ActionBase):
         del tmp
 
         params = self.validate_argument_spec(argument_spec=ARGUMENT_SPEC)[1]
-        chroot_dir = check_paths(params['chroot_dir'], params['python'])
+        python, source = resolve_python(self, task_vars, params['python'])
+        chroot_dir = check_paths(params['chroot_dir'], python)
 
         module, module_args = prepare_call(params['module'], params['args'])
 
@@ -135,7 +137,8 @@ class ActionModule(ActionBase):
             raise AnsibleActionFail(
                 f"connection {self._connection.transport!r} does not support pipelining, which chroot_exec requires.")
 
-        wrapper = install_wrapper(self, chroot_dir, params['python'], params['chroot_bin'], params['inuclients'])
+        wrapper = install_wrapper(
+            self, chroot_dir, python, params['chroot_bin'], params['inuclients'], source)
 
         module_vars = dict(task_vars or {})
         module_vars['ansible_python_interpreter'] = wrapper
@@ -152,4 +155,5 @@ class ActionModule(ActionBase):
         result.update(module_result)
         result['chroot_dir'] = chroot_dir
         result['chroot_module'] = params['module']
+        result['chroot_python'] = python
         return result

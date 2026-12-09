@@ -16,13 +16,35 @@ from ansible.errors import AnsibleActionFail
 
 WRAPPER_ARGUMENT_SPEC = dict(
     chroot_dir=dict(type='path', required=True),
-    python=dict(type='str', default='/opt/freeware/bin/python3'),
+    python=dict(type='str'),
     chroot_bin=dict(type='str', default='/usr/sbin/chroot'),
     inuclients=dict(type='bool', default=True),
 )
 
+DEFAULT_PYTHON = '/opt/freeware/bin/python3'
 WRAPPER_DIR = '.ansible/aix_chroot'
 RC_NO_CHROOT, RC_NO_PYTHON, RC_NO_CHROOT_BIN = 3, 4, 5
+
+
+def resolve_python(action, task_vars, python):
+    """Return (python, source): the interpreter to run inside the chroot, and where it came from.
+
+    Order: the python option, then the host's ansible_python_interpreter when it is an
+    absolute path, then DEFAULT_PYTHON. The chroot is a clone of the host's rootvg, so the
+    host's interpreter normally exists inside it at the same path.
+    """
+    if python:
+        return python, 'the python option'
+    value = (task_vars or {}).get('ansible_python_interpreter')
+    if isinstance(value, str) and value.strip():
+        value = action._templar.template(value)
+    if isinstance(value, str):
+        value = value.strip()
+        # 'auto', 'auto_silent' etc. and relative names are ignored; so is a chroot wrapper,
+        # which is what ansible_python_interpreter is inside a chroot_setup block.
+        if posixpath.isabs(value) and f'/{WRAPPER_DIR}/python_' not in value:
+            return value, 'ansible_python_interpreter'
+    return DEFAULT_PYTHON, 'the default'
 
 
 def check_paths(chroot_dir, python):
@@ -66,14 +88,15 @@ def install_command(chroot_bin, chroot_dir, python, inuclients):
     )
 
 
-def install_wrapper(action, chroot_dir, python, chroot_bin, inuclients):
+def install_wrapper(action, chroot_dir, python, chroot_bin, inuclients, source='the python option'):
     """Install the wrapper through an action plugin's connection and return its path."""
     res = action._low_level_execute_command(install_command(chroot_bin, chroot_dir, python, inuclients))
     rc = res.get('rc')
     if rc == RC_NO_CHROOT:
         raise AnsibleActionFail(f"{chroot_dir} does not exist on the managed host. Is the alternate rootvg mounted?")
     if rc == RC_NO_PYTHON:
-        raise AnsibleActionFail(f"{python} not found inside {chroot_dir}. Set the python option.")
+        raise AnsibleActionFail(
+            f"{python} (from {source}) not found inside {chroot_dir}. Set the python option.")
     if rc == RC_NO_CHROOT_BIN:
         raise AnsibleActionFail(f"{chroot_bin} not found on the managed host.")
     stdout_lines = [line for line in res.get('stdout', '').splitlines() if line.strip()]

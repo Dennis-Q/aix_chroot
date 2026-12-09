@@ -28,7 +28,7 @@ There are two ways to use it:
     args: { action: list }
 ```
 
-1. **Now:** install `local.aix_chroot` 1.1.1 on the controller and use [`playbooks/alt_disk_update_block.yml`](../playbooks/alt_disk_update_block.yml) or [`playbooks/alt_disk_update.yml`](../playbooks/alt_disk_update.yml).
+1. **Now:** install `local.aix_chroot` 1.2.0 on the controller and use [`playbooks/alt_disk_update_block.yml`](../playbooks/alt_disk_update_block.yml) or [`playbooks/alt_disk_update.yml`](../playbooks/alt_disk_update.yml).
 2. **Upstream:** the alt_disk phase 2 bug (IBM issue 798) still needs fixing in `ibm.power_aix`. Until then the playbook runs phase 2 with `alt_disk_copy` directly.
 3. **Optional:** IBM could later add chroot support to its own modules. We don't depend on it.
 
@@ -106,6 +106,8 @@ Tested on 2026-11-30 on Linux with a real chroot (ansible-core 2.22). Not yet ru
 | An `ibm.power_aix.emgr` task through `chroot_exec` | The IBM module loaded and ran inside the chroot (it tried `emgr -l`, which doesn't exist on Linux) |
 | `ansible-doc`, `validate-modules`, pycodestyle, yamllint, `ansible-galaxy collection build` and install | Clean |
 
+The Python run inside the chroot is the `python` option if set, otherwise the host's `ansible_python_interpreter` when it is an absolute path (the clone has it at the same path), otherwise `/opt/freeware/bin/python3`.
+
 Current ansible-core treats an interpreter setting such as `env INUCLIENTS=1 chroot … python3` as one file path, so a wrapper file on the host is required. The plugin creates it for you.
 
 ## Installing and using the collection
@@ -116,7 +118,7 @@ Each setup pins a released version in its `requirements.yml`, so new commits on 
 collections:
   - name: https://github.com/Dennis-Q/aix_chroot.git
     type: git
-    version: 1.1.1
+    version: 1.2.0
   - name: ibm.power_aix
 ```
 

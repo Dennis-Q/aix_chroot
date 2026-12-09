@@ -19,7 +19,7 @@ never change existing setups:
 collections:
   - name: https://github.com/Dennis-Q/aix_chroot.git
     type: git
-    version: 1.1.1          # a release tag; "main" would mean "latest, unreleased"
+    version: 1.2.0          # a release tag; "main" would mean "latest, unreleased"
   - name: ibm.power_aix
 ```
 
@@ -30,7 +30,7 @@ ansible-galaxy collection install -r requirements.yml
 To upgrade a setup, change `version:` to a newer tag and install again with `--force`
 (a plain install skips a collection that is already installed). Each release on GitHub also
 has the built `local-aix_chroot-<version>.tar.gz` attached, for hosts without git access:
-`ansible-galaxy collection install local-aix_chroot-1.1.1.tar.gz`.
+`ansible-galaxy collection install local-aix_chroot-1.2.0.tar.gz`.
 
 Versions follow [semantic versioning](https://semver.org): `1.1.x` = fixes, `1.x.0` = new
 features that keep existing playbooks working, `2.0.0` = changes that may break them. See
@@ -107,8 +107,9 @@ No `ibm.power_aix` module is modified, so upgrading that collection needs no cha
 - With `become` through `sudo`, `requiretty` must be off.
 - Use the same `become` settings for `chroot_setup` and the block, because the wrapper lives in
   that user's home directory.
-- Python inside the chroot at `/opt/freeware/bin/python3` (or set `python`). An alternate rootvg
-  is a clone of rootvg, so it already has Python.
+- Python inside the chroot, by default at the same path as the host's `ansible_python_interpreter`
+  (see [Which Python runs inside the chroot](#which-python-runs-inside-the-chroot)). An alternate
+  rootvg is a clone of rootvg, so it already has it.
 - Modules used inside the chroot must be installed on the controller as usual, for example
   `ansible-galaxy collection install ibm.power_aix`.
 
@@ -119,7 +120,7 @@ Both plugins:
 | Option | Default | Description |
 | --- | --- | --- |
 | `chroot_dir` | required | Absolute path of the chroot, for example `/alt_inst`. |
-| `python` | `/opt/freeware/bin/python3` | Python inside the chroot. |
+| `python` | host's `ansible_python_interpreter`, else `/opt/freeware/bin/python3` | Python inside the chroot. |
 | `chroot_bin` | `/usr/sbin/chroot` | `chroot` command on the managed host. |
 | `inuclients` | `true` | Set `INUCLIENTS=1`, so `emgr` and `installp` treat the target as an alternate root (they skip `bosboot`). |
 
@@ -130,7 +131,32 @@ Both plugins:
 | `module` | required | Module to run, for example `ibm.power_aix.emgr`. |
 | `args` | `{}` | Options for that module. Paths are as seen inside the chroot. |
 
-`chroot_setup` returns `interpreter` (the wrapper path) and `chroot_dir`.
+`chroot_setup` returns `interpreter` (the wrapper path), `chroot_dir` and `python`.
+`chroot_exec` adds `chroot_dir`, `chroot_module` and `chroot_python` to the module's result.
+
+### Which Python runs inside the chroot
+
+1. The `python` option, if set.
+2. Otherwise the host's `ansible_python_interpreter`, if it is an absolute path. Group or host
+   vars such as `ansible_python_interpreter: /opt/freeware/libexec/python3.9_32` (needed for
+   `dnf` on AIX) therefore apply inside the chroot too, at the same path.
+3. Otherwise `/opt/freeware/bin/python3`. Interpreter discovery values such as `auto` are ignored.
+
+`chroot_setup` runs before the block, so it sees the host's value, not the wrapper that the
+block sets. To use a different Python for some tasks in the chroot, register a second wrapper
+and set it on those tasks:
+
+```yaml
+- local.aix_chroot.chroot_setup:
+    chroot_dir: /alt_inst
+    python: /opt/freeware/bin/python3
+  register: alt_py3
+
+- ansible.builtin.command: /opt/freeware/bin/python3 --version
+  vars:
+    ansible_python_interpreter: "{{ alt_py3.interpreter }}"
+    ansible_pipelining: true
+```
 
 Use the task `environment:` keyword for other environment variables. Check mode is passed to
 the modules. Full documentation: `ansible-doc local.aix_chroot.chroot_setup` and

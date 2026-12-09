@@ -161,7 +161,9 @@ def _action(args, install_rc=0, install_out='/root/.ansible/aix_chroot/python_ab
     connection.get_option.side_effect = options.get
     connection.set_option.side_effect = options.__setitem__
     connection._shell.tmpdir = None
-    action = plugin.ActionModule(task, connection, mock.MagicMock(), loader=None, templar=None,
+    templar = mock.MagicMock()
+    templar.template.side_effect = lambda v: v.replace('{{ host_python }}', '/opt/freeware/libexec/python3.9_32')
+    action = plugin.ActionModule(task, connection, mock.MagicMock(), loader=None, templar=templar,
                                  shared_loader_obj=None)
     action._low_level_execute_command = mock.MagicMock(
         return_value={'rc': install_rc, 'stdout': install_out, 'stderr': 'boom'})
@@ -268,3 +270,48 @@ def test_setup_requires_pipelining_capable_connection():
     action._connection.has_pipelining = False
     with pytest.raises(AnsibleActionFail, match='pipelining'):
         action.run(task_vars={})
+
+
+# --- python resolution -------------------------------------------------------
+
+HOST_PY = '/opt/freeware/libexec/python3.9_32'
+
+
+@pytest.mark.parametrize('plugin', [ce, cs])
+@pytest.mark.parametrize('host_value, expected', [
+    (HOST_PY, HOST_PY),
+    ('{{ host_python }}', HOST_PY),                         # templated
+    (None, wr.DEFAULT_PYTHON),                              # not set
+    ('auto', wr.DEFAULT_PYTHON),                            # discovery
+    ('auto_silent', wr.DEFAULT_PYTHON),
+    ('python3', wr.DEFAULT_PYTHON),                         # not absolute
+    ('/root/.ansible/aix_chroot/python_abc', wr.DEFAULT_PYTHON),  # inside a chroot_setup block
+])
+def test_python_comes_from_host_interpreter(plugin, host_value, expected):
+    args = {'chroot_dir': '/alt_inst'}
+    if plugin is ce:
+        args['module'] = 'ansible.builtin.ping'
+    action, _, _ = _action(args, plugin=plugin)
+    task_vars = {} if host_value is None else {'ansible_python_interpreter': host_value}
+    result = action.run(task_vars=task_vars)
+    cmd = action._low_level_execute_command.call_args[0][0]
+    assert cmd == wr.install_command('/usr/sbin/chroot', '/alt_inst', expected, True)
+    assert result['chroot_python' if plugin is ce else 'python'] == expected
+
+
+@pytest.mark.parametrize('plugin', [ce, cs])
+def test_python_option_wins_over_host_interpreter(plugin):
+    args = {'chroot_dir': '/alt_inst', 'python': '/usr/bin/python3'}
+    if plugin is ce:
+        args['module'] = 'ansible.builtin.ping'
+    action, _, _ = _action(args, plugin=plugin)
+    action.run(task_vars={'ansible_python_interpreter': HOST_PY})
+    cmd = action._low_level_execute_command.call_args[0][0]
+    assert cmd == wr.install_command('/usr/sbin/chroot', '/alt_inst', '/usr/bin/python3', True)
+
+
+def test_missing_python_error_names_its_source():
+    action, _, _ = _action({'chroot_dir': '/alt_inst', 'module': 'ansible.builtin.ping'},
+                           install_rc=wr.RC_NO_PYTHON)
+    with pytest.raises(AnsibleActionFail, match=r'python3.9_32 \(from ansible_python_interpreter\) not found'):
+        action.run(task_vars={'ansible_python_interpreter': HOST_PY})
